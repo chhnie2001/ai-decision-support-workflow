@@ -1,113 +1,153 @@
-import pandas as pd
 from pathlib import Path
+import re
+
+import pandas as pd
 
 
-def load_data(file_path: str) -> pd.DataFrame:
-    df = pd.read_csv(file_path)
-    return df
+ROOT = Path(__file__).resolve().parents[1]
+DATA_PATH = ROOT / "data" / "business_metrics.csv"
+OUTPUT_PATH = ROOT / "outputs" / "sample_report.txt"
+METRICS = ("revenue", "orders", "customers", "ad_spend", "support_tickets")
+MONTHS = {name: i for i, name in enumerate(
+    "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(), 1
+)}
+
+
+def load_data(file_path: str | Path) -> pd.DataFrame:
+    return pd.read_csv(file_path)
+
+
+def _month_index(label: object) -> int:
+    match = re.fullmatch(r"([A-Za-z]{3})-([0-9]{2})", str(label))
+    if not match or match[1] not in MONTHS:
+        raise ValueError(f"Invalid month {label!r}; expected MMM-YY, e.g. Feb-26")
+    # The dataset's two-digit years denote 2000 through 2099.
+    return (2000 + int(match[2])) * 12 + MONTHS[match[1]]
 
 
 def calculate_metrics(df: pd.DataFrame) -> pd.DataFrame:
+    required = ("month", *METRICS)
+    missing = [name for name in required if name not in df.columns]
+    if missing:
+        raise ValueError(f"Missing required columns: {', '.join(missing)}")
+    if df.empty:
+        raise ValueError("No monthly KPI observations")
+
     df = df.copy()
+    df["_month_index"] = df["month"].map(_month_index)
+    duplicates = df["_month_index"].duplicated(keep=False)
+    if duplicates.any():
+        raise ValueError(f"Duplicate months: {', '.join(df.loc[duplicates, 'month'].unique())}")
+    df = df.sort_values("_month_index").reset_index(drop=True)
 
-    df["revenue_mom_pct"] = df["revenue"].pct_change() * 100
-    df["orders_mom_pct"] = df["orders"].pct_change() * 100
-    df["customers_mom_pct"] = df["customers"].pct_change() * 100
-    df["ad_spend_mom_pct"] = df["ad_spend"].pct_change() * 100
-    df["support_tickets_mom_pct"] = df["support_tickets"].pct_change() * 100
+    for name in METRICS:
+        values = pd.to_numeric(df[name], errors="coerce")
+        invalid = values.isna() | values.isin([float("inf"), -float("inf")])
+        if invalid.any():
+            raise ValueError(f"Nonfinite or nonnumeric {name} for {', '.join(df.loc[invalid, 'month'])}")
+        df[name] = values
 
-    df["avg_order_value"] = df["revenue"] / df["orders"]
-    df["customer_value"] = df["revenue"] / df["customers"]
-    df["ad_spend_ratio"] = df["ad_spend"] / df["revenue"]
+    adjacent = df["_month_index"].diff().eq(1)
+    for name in METRICS:
+        previous = df[name].shift()
+        baseline = previous.where(adjacent & previous.ne(0))
+        change = (df[name] - baseline) / baseline * 100
+        df[f"{name}_mom_pct"] = change.replace([float("inf"), -float("inf")], float("nan"))
 
-    return df
+    for name, numerator, denominator in (
+        ("avg_order_value", "revenue", "orders"),
+        ("customer_value", "revenue", "customers"),
+        ("ad_spend_ratio", "ad_spend", "revenue"),
+    ):
+        ratio = df[numerator] / df[denominator].where(df[denominator].ne(0))
+        df[name] = ratio.replace([float("inf"), -float("inf")], float("nan"))
+
+    return df.drop(columns="_month_index")
 
 
-def generate_flags(current: pd.Series, previous: pd.Series) -> list:
+def generate_flags(current: pd.Series) -> list[str]:
+    revenue, orders, customers, spend, tickets = (
+        current[f"{name}_mom_pct"] for name in METRICS
+    )
     flags = []
-
-    revenue_change = ((current["revenue"] - previous["revenue"]) / previous["revenue"]) * 100
-    orders_change = ((current["orders"] - previous["orders"]) / previous["orders"]) * 100
-    customers_change = ((current["customers"] - previous["customers"]) / previous["customers"]) * 100
-    ad_spend_change = ((current["ad_spend"] - previous["ad_spend"]) / previous["ad_spend"]) * 100
-    ticket_change = ((current["support_tickets"] - previous["support_tickets"]) / previous["support_tickets"]) * 100
-
-    if revenue_change > 5:
+    if revenue > 5:
         flags.append("Revenue shows strong month-over-month growth.")
-    elif revenue_change < 0:
+    elif revenue < 0:
         flags.append("Revenue declined compared with the previous month.")
-
-    if ad_spend_change > revenue_change:
-        flags.append("Marketing spend grew faster than revenue, suggesting lower spend efficiency.")
-
-    if customers_change < 2:
-        flags.append("Customer growth is slowing and should be monitored.")
-
-    if ticket_change > 8:
+    if spend > revenue and spend > 0:
+        flags.append("Marketing spend grew faster than revenue; review spend efficiency.")
+    if customers < 2:
+        flags.append("Customer growth was below 2% and should be monitored.")
+    if tickets > 8:
         flags.append("Support ticket volume increased materially, which may indicate service pressure.")
-
-    if orders_change > 0 and revenue_change <= orders_change:
-        flags.append("Order growth is positive, but revenue growth is not keeping pace, suggesting weaker monetization.")
-
+    if orders > 0 and revenue < orders:
+        flags.append("Revenue grew more slowly than orders, suggesting weaker monetization.")
     return flags
 
 
-def build_management_summary(current: pd.Series, previous: pd.Series, flags: list) -> str:
-    revenue_change = ((current["revenue"] - previous["revenue"]) / previous["revenue"]) * 100
-    orders_change = ((current["orders"] - previous["orders"]) / previous["orders"]) * 100
-    customers_change = ((current["customers"] - previous["customers"]) / previous["customers"]) * 100
+def _mom(value: float) -> str:
+    return f"{value:.1f}% MoM" if pd.notna(value) else "MoM unavailable"
 
-    summary = []
-    summary.append(f"Monthly Performance Summary for {current['month']}")
-    summary.append("-" * 50)
-    summary.append(f"Revenue: ${current['revenue']:,} ({revenue_change:.1f}% MoM)")
-    summary.append(f"Orders: {current['orders']:,} ({orders_change:.1f}% MoM)")
-    summary.append(f"Customers: {current['customers']:,} ({customers_change:.1f}% MoM)")
-    summary.append(f"Average Order Value: ${current['avg_order_value']:.2f}")
-    summary.append(f"Ad Spend as % of Revenue: {current['ad_spend_ratio']:.2%}")
-    summary.append("")
 
-    summary.append("Key Insights:")
-    if flags:
-        for item in flags:
-            summary.append(f"- {item}")
-    else:
-        summary.append("- Performance remained broadly stable with no major warning signals.")
+def _metric(value: float, format_spec: str, prefix: str = "") -> str:
+    return f"{prefix}{value:{format_spec}}" if pd.notna(value) else "unavailable"
 
-    summary.append("")
-    summary.append("Suggested Actions:")
-    if any("spend efficiency" in f.lower() for f in flags):
-        summary.append("- Review paid acquisition channel efficiency and reallocate budget to higher-ROI campaigns.")
-    if any("customer growth" in f.lower() for f in flags):
-        summary.append("- Investigate acquisition funnel conversion and retention initiatives.")
-    if any("support ticket" in f.lower() for f in flags):
-        summary.append("- Assess customer support operations and recent service issues.")
-    if not flags:
-        summary.append("- Maintain current operating cadence and continue monitoring trend consistency.")
 
+def build_management_summary(current: pd.Series, flags: list[str]) -> str:
+    available = sum(pd.notna(current[f"{name}_mom_pct"]) for name in METRICS)
+    summary = [
+        f"Monthly Performance Summary for {current['month']}",
+        "-" * 50,
+        f"Revenue: ${current['revenue']:,} ({_mom(current['revenue_mom_pct'])})",
+        f"Orders: {current['orders']:,} ({_mom(current['orders_mom_pct'])})",
+        f"Customers: {current['customers']:,} ({_mom(current['customers_mom_pct'])})",
+        f"Average Order Value: {_metric(current['avg_order_value'], '.2f', '$')}",
+        f"Ad Spend as % of Revenue: {_metric(current['ad_spend_ratio'], '.2%')}",
+        "",
+        "Key Insights:",
+    ]
+    summary.extend(f"- {flag}" for flag in flags)
+    if not flags and available:
+        summary.append("- No warning rules triggered for the available comparisons.")
+    if available < len(METRICS):
+        summary.append("- Some or all MoM comparisons are unavailable; an adjacent prior month "
+                       "and a nonzero baseline are required.")
+
+    summary.extend(["", "Suggested Actions:"])
+    actions = []
+    if any("spend efficiency" in flag for flag in flags):
+        actions.append("Review paid acquisition efficiency using channel-level cost and outcome data.")
+    if any("Customer growth" in flag for flag in flags):
+        actions.append("Investigate acquisition funnel conversion and customer retention.")
+    if any("Support ticket" in flag for flag in flags):
+        actions.append("Assess customer support operations and recent service issues.")
+    if any("Revenue" in flag for flag in flags):
+        actions.append("Review the mix of products and orders driving revenue changes.")
+    if available < len(METRICS):
+        actions.append("Check missing months and zero baselines before drawing trend conclusions.")
+    if not actions:
+        actions.append("Continue monitoring the available trends.")
+    summary.extend(f"- {action}" for action in actions)
     return "\n".join(summary)
 
 
-def save_report(report_text: str, output_path: str) -> None:
-    Path(output_path).parent.mkdir(parents=True, exist_ok=True)
-    with open(output_path, "w", encoding="utf-8") as f:
-        f.write(report_text)
+def make_report(df: pd.DataFrame) -> str:
+    current = calculate_metrics(df).iloc[-1]
+    return build_management_summary(current, generate_flags(current))
 
 
-def main():
-    data_path = "data/business_metrics.csv"
-    output_path = "outputs/sample_report.txt"
+def save_report(report_text: str, output_path: str | Path) -> None:
+    path = Path(output_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(report_text + "\n", encoding="utf-8")
 
-    df = load_data(data_path)
-    df = calculate_metrics(df)
 
-    current = df.iloc[-1]
-    previous = df.iloc[-2]
-
-    flags = generate_flags(current, previous)
-    report = build_management_summary(current, previous, flags)
-    save_report(report, output_path)
-
+def main() -> None:
+    try:
+        report = make_report(load_data(DATA_PATH))
+    except (OSError, ValueError) as error:
+        raise SystemExit(f"KPI input error: {error}") from None
+    save_report(report, OUTPUT_PATH)
     print(report)
 
 

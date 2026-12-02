@@ -1,0 +1,104 @@
+from io import StringIO
+import unittest
+from unittest.mock import patch
+import contextlib
+
+import pandas as pd
+
+from src import workflow
+
+
+class WorkflowTests(unittest.TestCase):
+    def setUp(self):
+        self.sample = workflow.load_data(workflow.DATA_PATH)
+
+    def test_sample_and_main(self):
+        expected = workflow.make_report(self.sample)
+        self.assertIn("Monthly Performance Summary for Feb-26", expected)
+        self.assertIn("Revenue: $151,000 (1.7% MoM)", expected)
+        self.assertIn("Orders: 2,940 (1.7% MoM)", expected)
+        self.assertIn("Customers: 2,075 (1.2% MoM)", expected)
+        self.assertIn("Marketing spend grew faster", expected)
+        output = StringIO()
+        with patch.object(workflow, "save_report") as save, contextlib.redirect_stdout(output):
+            workflow.main()
+        save.assert_called_once_with(expected, workflow.OUTPUT_PATH)
+        self.assertEqual(expected + "\n", output.getvalue())
+
+    def test_input_order_does_not_change_report(self):
+        expected = workflow.make_report(self.sample)
+        for frame in (self.sample.iloc[::-1], self.sample.sample(frac=1, random_state=42)):
+            with self.subTest(frame=frame.index.tolist()):
+                self.assertEqual(expected, workflow.make_report(frame))
+
+    def test_year_boundary_is_adjacent(self):
+        metrics = workflow.calculate_metrics(self.sample)
+        self.assertAlmostEqual(metrics.loc[metrics["month"].eq("Jan-26"), "revenue_mom_pct"].item(),
+                               (148500 - 142000) / 142000 * 100)
+
+    def test_gap_does_not_become_a_month_over_month_comparison(self):
+        frame = self.sample[self.sample["month"] != "Jan-26"]
+        report = workflow.make_report(frame)
+        self.assertIn("Revenue: $151,000 (MoM unavailable)", report)
+        self.assertNotIn("(6.3% MoM)", report)
+        self.assertNotIn("No warning rules triggered", report)
+        self.assertEqual([], workflow.generate_flags(workflow.calculate_metrics(frame).iloc[-1]))
+
+    def test_one_row_keeps_levels_without_false_stability(self):
+        report = workflow.make_report(self.sample.tail(1))
+        self.assertIn("Revenue: $151,000 (MoM unavailable)", report)
+        self.assertIn("Average Order Value: $51.36", report)
+        self.assertNotIn("No warning rules triggered", report)
+
+    def test_zero_baseline_suppresses_only_affected_metrics_and_rule(self):
+        self.sample.loc[self.sample["month"].eq("Jan-26"), "revenue"] = 0
+        report = workflow.make_report(self.sample)
+        self.assertIn("Revenue: $151,000 (MoM unavailable)", report)
+        self.assertIn("Orders: 2,940 (1.7% MoM)", report)
+        self.assertNotIn("inf%", report)
+        self.assertNotIn("Marketing spend grew faster", report)
+        self.assertIn("Customer growth was below 2%", report)
+
+    def test_zero_current_denominators_do_not_emit_infinity(self):
+        self.sample.loc[self.sample["month"].eq("Feb-26"), ["revenue", "orders", "customers"]] = 0
+        report = workflow.make_report(self.sample)
+        self.assertIn("Revenue: $0 (-100.0% MoM)", report)
+        self.assertIn("Average Order Value: unavailable", report)
+        self.assertIn("Ad Spend as % of Revenue: unavailable", report)
+        self.assertNotIn("inf", report)
+
+    def test_duplicate_months_are_rejected(self):
+        data = pd.concat([self.sample, self.sample.tail(1)])
+        with self.assertRaisesRegex(ValueError, "Duplicate months: Feb-26"):
+            workflow.make_report(data)
+
+    def test_missing_columns_and_no_observations_are_rejected(self):
+        for frame, message in (
+            (self.sample.drop(columns="orders"), "Missing required columns: orders"),
+            (self.sample.head(0), "No monthly KPI observations"),
+        ):
+            with self.subTest(message=message), self.assertRaisesRegex(ValueError, message):
+                workflow.make_report(frame)
+
+    def test_invalid_values_are_rejected(self):
+        for column, value, error in (
+            ("month", "February-26", "Invalid month"),
+            ("revenue", "no data", "Nonfinite or nonnumeric revenue"),
+            ("revenue", float("inf"), "Nonfinite or nonnumeric revenue"),
+            ("orders", None, "Nonfinite or nonnumeric orders"),
+        ):
+            data = self.sample.astype({column: object})
+            data.loc[data.index[-1], column] = value
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, error):
+                workflow.make_report(data)
+
+    def test_rejected_input_leaves_report_untouched(self):
+        invalid = self.sample.drop(columns="orders")
+        with patch.object(workflow, "load_data", return_value=invalid), patch.object(workflow, "save_report") as save:
+            with self.assertRaisesRegex(SystemExit, "KPI input error: Missing required columns"):
+                workflow.main()
+        save.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()
