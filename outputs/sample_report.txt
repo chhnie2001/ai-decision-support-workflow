@@ -7,10 +7,11 @@ Average Order Value: $51.36
 Ad Spend as % of Revenue: 16.56%
 
 Key Insights:
-- Marketing spend grew faster than revenue, suggesting lower spend efficiency.
-- Customer growth is slowing and should be monitored.
-- Order growth is positive, but revenue growth is not keeping pace, suggesting weaker monetization.
+- Marketing spend grew faster than revenue; review spend efficiency.
+- Customer growth was below 2% and should be monitored.
+- Revenue grew more slowly than orders, suggesting weaker monetization.
 
 Suggested Actions:
-- Review paid acquisition channel efficiency and reallocate budget to higher-ROI campaigns.
-- Investigate acquisition funnel conversion and retention initiatives.
+- Review paid acquisition efficiency using channel-level cost and outcome data.
+- Investigate acquisition funnel conversion and customer retention.
+- Review the mix of products and orders driving revenue changes.

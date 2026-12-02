@@ -10,7 +10,7 @@ The project simulates how analytics teams can automate recurring performance rev
 
 In many organizations, analysts manually review business metrics and write recurring performance summaries for management.
 
-This project demonstrates a simplified AI-assisted decision-support workflow that:
+This project demonstrates a simplified rule-based decision-support workflow (no external AI service) that:
 
 - Loads structured KPI data  
 - Computes trend and efficiency metrics  
@@ -62,7 +62,7 @@ data/business_metrics.csv
 
 ## Tech Stack
 
-- Python  
+- Python 3.10+  
 - pandas  
 - Jupyter Notebook  
 
@@ -104,12 +104,15 @@ Run the workflow:
 
 python src/workflow.py
 
+Run regressions from the repository root with `python -m unittest discover -s tests`.
+The demo notebook calls the same pipeline rather than reimplementing its calculations.
+
 
 ---
 
 ## Output
 
-The script generates a management summary report based on the most recent month of data.
+The script sorts `MMM-YY` labels (for example, `Feb-26`, with years 2000–2099) and reports the latest calendar month. Each month must occur only once and all five KPI columns must contain finite numbers. MoM compares only to the immediately preceding calendar month. A missing month or zero baseline makes the affected comparison unavailable; it does not imply stability. Efficiency ratios with a zero denominator are also unavailable. Signals are deterministic rules, not evidence of causation or channel ROI.
 
 Example output file:
 
