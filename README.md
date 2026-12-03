@@ -112,7 +112,7 @@ The demo notebook calls the same pipeline rather than reimplementing its calcula
 
 ## Output
 
-The script sorts `MMM-YY` labels (for example, `Feb-26`, with years 2000–2099) and reports the latest calendar month. Each month must occur only once and all five KPI columns must contain finite numbers. MoM compares only to the immediately preceding calendar month. A missing month or zero baseline makes the affected comparison unavailable; it does not imply stability. Efficiency ratios with a zero denominator are also unavailable. Signals are deterministic rules, not evidence of causation or channel ROI.
+The script sorts `MMM-YY` labels (for example, `Feb-26`, with years 2000–2099) and reports the latest calendar month. Each month must occur only once and all five KPI columns must contain finite numbers. Orders, customers, and support tickets must be nonnegative whole counts (including zero, not booleans). Invalid counts stop the workflow before reporting, with the metric and affected months in the error. MoM compares only to the immediately preceding calendar month. A missing month or zero baseline makes the affected comparison unavailable; it does not imply stability. Efficiency ratios with a zero denominator are also unavailable. Signals are deterministic rules, not evidence of causation or channel ROI.
 
 Example output file:
 
