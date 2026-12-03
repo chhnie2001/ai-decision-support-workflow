@@ -92,6 +92,29 @@ class WorkflowTests(unittest.TestCase):
             with self.subTest(value=value), self.assertRaisesRegex(ValueError, error):
                 workflow.make_report(data)
 
+    def test_invalid_counts_identify_metric_and_month(self):
+        for column in ("orders", "customers", "support_tickets"):
+            for value in (-2, "2.5", True):
+                data = self.sample.astype({column: object})
+                data.loc[data["month"].eq("Jan-26"), column] = value
+                with self.subTest(column=column, value=value):
+                    with self.assertRaisesRegex(
+                        ValueError, f"Expected nonnegative whole counts for {column}: Jan-26"
+                    ):
+                        workflow.make_report(data)
+
+    def test_zero_and_whole_number_text_counts_are_accepted(self):
+        data = self.sample.tail(2).assign(
+            orders=["0", "2.0"], customers=["1.0", "0"], support_tickets=["0", "0"]
+        )
+        metrics = workflow.calculate_metrics(data)
+        self.assertEqual([0, 2], metrics["orders"].tolist())
+        self.assertEqual([1, 0], metrics["customers"].tolist())
+        self.assertTrue(pd.isna(metrics.loc[0, "avg_order_value"]))
+        self.assertTrue(pd.isna(metrics.loc[1, "customer_value"]))
+        self.assertTrue(pd.isna(metrics.loc[1, "orders_mom_pct"]))
+        self.assertEqual(0, metrics.loc[1, "support_tickets"])
+
     def test_rejected_input_leaves_report_untouched(self):
         invalid = self.sample.drop(columns="orders")
         with patch.object(workflow, "load_data", return_value=invalid), patch.object(workflow, "save_report") as save:
