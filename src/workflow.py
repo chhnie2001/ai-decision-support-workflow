@@ -8,6 +8,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DATA_PATH = ROOT / "data" / "business_metrics.csv"
 OUTPUT_PATH = ROOT / "outputs" / "sample_report.txt"
 METRICS = ("revenue", "orders", "customers", "ad_spend", "support_tickets")
+COUNT_METRICS = ("orders", "customers", "support_tickets")
 MONTHS = {name: i for i, name in enumerate(
     "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(), 1
 )}
@@ -45,6 +46,13 @@ def calculate_metrics(df: pd.DataFrame) -> pd.DataFrame:
         invalid = values.isna() | values.isin([float("inf"), -float("inf")])
         if invalid.any():
             raise ValueError(f"Nonfinite or nonnumeric {name} for {', '.join(df.loc[invalid, 'month'])}")
+        if name in COUNT_METRICS:
+            invalid_counts = (
+                values.lt(0) | values.mod(1).ne(0) | df[name].map(pd.api.types.is_bool)
+            )
+            if invalid_counts.any():
+                months = ", ".join(df.loc[invalid_counts, "month"])
+                raise ValueError(f"Expected nonnegative whole counts for {name}: {months}")
         df[name] = values
 
     adjacent = df["_month_index"].diff().eq(1)
