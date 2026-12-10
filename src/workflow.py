@@ -58,16 +58,19 @@ def calculate_metrics(df: pd.DataFrame) -> pd.DataFrame:
     adjacent = df["_month_index"].diff().eq(1)
     for name in METRICS:
         previous = df[name].shift()
-        baseline = previous.where(adjacent & previous.ne(0))
+        baseline = previous.where(adjacent & previous.gt(0))
         change = (df[name] - baseline) / baseline * 100
         df[f"{name}_mom_pct"] = change.replace([float("inf"), -float("inf")], float("nan"))
+
+    revenue_delta = df["revenue"] - df["revenue"].shift().where(adjacent)
+    df["revenue_mom_delta"] = revenue_delta.replace([float("inf"), -float("inf")], float("nan"))
 
     for name, numerator, denominator in (
         ("avg_order_value", "revenue", "orders"),
         ("customer_value", "revenue", "customers"),
         ("ad_spend_ratio", "ad_spend", "revenue"),
     ):
-        ratio = df[numerator] / df[denominator].where(df[denominator].ne(0))
+        ratio = df[numerator] / df[denominator].where(df[denominator].gt(0))
         df[name] = ratio.replace([float("inf"), -float("inf")], float("nan"))
 
     return df.drop(columns="_month_index")
@@ -114,12 +117,16 @@ def build_management_summary(current: pd.Series, flags: list[str]) -> str:
         "",
         "Key Insights:",
     ]
+    revenue_delta = current["revenue_mom_delta"]
+    if pd.isna(current["revenue_mom_pct"]) and pd.notna(revenue_delta):
+        direction = "-" if revenue_delta < 0 else "+"
+        summary.append(f"- Revenue change from the prior month: {direction}${abs(revenue_delta):,.2f}.")
     summary.extend(f"- {flag}" for flag in flags)
     if not flags and available:
         summary.append("- No warning rules triggered for the available comparisons.")
     if available < len(METRICS):
         summary.append("- Some or all MoM comparisons are unavailable; an adjacent prior month "
-                       "and a nonzero baseline are required.")
+                       "and a positive baseline are required.")
 
     summary.extend(["", "Suggested Actions:"])
     actions = []
@@ -132,7 +139,7 @@ def build_management_summary(current: pd.Series, flags: list[str]) -> str:
     if any("Revenue" in flag for flag in flags):
         actions.append("Review the mix of products and orders driving revenue changes.")
     if available < len(METRICS):
-        actions.append("Check missing months and zero baselines before drawing trend conclusions.")
+        actions.append("Check missing months and nonpositive baselines before drawing trend conclusions.")
     if not actions:
         actions.append("Continue monitoring the available trends.")
     summary.extend(f"- {action}" for action in actions)
