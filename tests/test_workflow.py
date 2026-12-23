@@ -59,6 +59,37 @@ class WorkflowTests(unittest.TestCase):
         self.assertNotIn("Marketing spend grew faster", report)
         self.assertIn("Customer growth was below 2%", report)
 
+    def test_negative_revenue_baseline_does_not_reverse_direction(self):
+        for current, delta in ((-50, "+$50.00"), (-150, "-$50.00"), (50, "+$150.00")):
+            with self.subTest(current=current):
+                frame = self.sample.tail(2).assign(revenue=[-100, current])
+                report = workflow.make_report(frame)
+                self.assertIn(f"Revenue: ${current} (MoM unavailable)", report)
+                self.assertIn(f"Revenue change from the prior month: {delta}.", report)
+                self.assertIn("a positive baseline", report)
+                self.assertNotIn("Revenue declined", report)
+                self.assertNotIn("Revenue shows strong", report)
+                self.assertNotIn("Marketing spend grew faster", report)
+                self.assertNotIn("weaker monetization", report)
+                self.assertIn("Customer growth was below 2%", report)
+
+    def test_negative_current_revenue_keeps_decline_from_positive_baseline(self):
+        frame = self.sample.tail(2).assign(revenue=[100, -50])
+        report = workflow.make_report(frame)
+        self.assertIn("Revenue: $-50 (-150.0% MoM)", report)
+        self.assertIn("Revenue declined", report)
+        self.assertIn("Ad Spend as % of Revenue: unavailable", report)
+
+    def test_negative_spend_baseline_does_not_trigger_comparison(self):
+        frame = self.sample.tail(2).assign(ad_spend=[-100, -150])
+        metrics = workflow.calculate_metrics(frame)
+        self.assertTrue(pd.isna(metrics.iloc[-1]["ad_spend_mom_pct"]))
+        self.assertNotIn("Marketing spend grew faster", workflow.make_report(frame))
+
+    def test_no_dollar_change_across_a_gap(self):
+        frame = self.sample.iloc[[0, -1]].assign(revenue=[-100, -50])
+        self.assertNotIn("Revenue change from the prior month", workflow.make_report(frame))
+
     def test_zero_current_denominators_do_not_emit_infinity(self):
         self.sample.loc[self.sample["month"].eq("Feb-26"), ["revenue", "orders", "customers"]] = 0
         report = workflow.make_report(self.sample)
