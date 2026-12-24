@@ -1,4 +1,6 @@
 from io import StringIO
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 import contextlib
@@ -97,6 +99,75 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("Average Order Value: unavailable", report)
         self.assertIn("Ad Spend as % of Revenue: unavailable", report)
         self.assertNotIn("inf", report)
+
+    def test_csv_duplicate_revenue_is_rejected_before_report(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "input.csv"
+            path.write_text(
+                "month,revenue,revenue,orders,customers,ad_spend,support_tickets\n"
+                "Jan-26,100,100,10,10,5,1\n"
+                "Feb-26,110,80,10,10,5,1\n",
+                encoding="utf-8",
+            )
+            output = Path(directory) / "report.txt"
+            output.write_text("previous report\n", encoding="utf-8")
+            with patch.object(workflow, "DATA_PATH", path), patch.object(workflow, "OUTPUT_PATH", output):
+                with self.assertRaisesRegex(SystemExit, "KPI input error: Duplicate column names: 'revenue'"):
+                    workflow.main()
+            self.assertEqual("previous report\n", output.read_text(encoding="utf-8"))
+
+    def test_csv_duplicate_month_and_quoted_column_are_rejected(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "input.csv"
+            path.write_text(
+                '\ufeff\n  \n"month","revenue",month,revenue,orders,customers,ad_spend,support_tickets\n'
+                'Jan-26,100,Jan-26,100,10,10,5,1\n',
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(ValueError, "Duplicate column names: 'month', 'revenue'"):
+                workflow.load_data(path)
+
+    def test_csv_distinct_quoted_header_metadata_and_bom_are_accepted(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "input.csv"
+            path.write_text(
+                '\ufeff\n  \n"month","revenue",orders,customers,ad_spend,support_tickets,"source, note",revenue.1\n'
+                'Jan-26,100,10,10,5,1,"source A",100\n'
+                'Feb-26,110,10,10,5,1,"source A",80\n',
+                encoding="utf-8",
+            )
+            frame = workflow.load_data(path)
+            self.assertEqual(["source A", "source A"], frame["source, note"].tolist())
+            self.assertIn("Revenue: $110 (10.0% MoM)", workflow.make_report(frame))
+            self.assertEqual([100, 80], frame["revenue.1"].tolist())
+
+    def test_csv_duplicate_optional_header_is_rejected(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "input.csv"
+            path.write_text(
+                "month,revenue,orders,customers,ad_spend,support_tickets,source,source\n"
+                "Jan-26,100,10,10,5,1,A,B\n",
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(ValueError, "Duplicate column names: 'source'"):
+                workflow.load_data(path)
+
+    def test_header_only_csv_still_reports_no_observations(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "input.csv"
+            self.sample.head(0).to_csv(path, index=False)
+            with self.assertRaisesRegex(ValueError, "No monthly KPI observations"):
+                workflow.make_report(workflow.load_data(path))
+
+    def test_dataframe_duplicate_names_have_clear_error(self):
+        for name in ("month", "revenue", "orders", "revenue_mom_pct"):
+            frame = pd.concat([self.sample, self.sample[["revenue"]].rename(columns={"revenue": name})], axis=1)
+            if name == "revenue_mom_pct":
+                frame = pd.concat([frame, frame[[name]]], axis=1)
+            with self.subTest(name=name), self.assertRaisesRegex(
+                ValueError, f"Duplicate column names: '{name}'"
+            ):
+                workflow.make_report(frame)
 
     def test_duplicate_months_are_rejected(self):
         data = pd.concat([self.sample, self.sample.tail(1)])
