@@ -14,7 +14,19 @@ MONTHS = {name: i for i, name in enumerate(
 )}
 
 
+def _validate_unique_columns(columns: pd.Index) -> None:
+    duplicates = columns[columns.duplicated(keep=False)].unique()
+    if len(duplicates):
+        names = ", ".join(repr(name) for name in duplicates)
+        raise ValueError(f"Duplicate column names: {names}")
+
+
 def load_data(file_path: str | Path) -> pd.DataFrame:
+    # Inspect the first CSV record as data: pandas normally silently renames
+    # duplicate headers (e.g. revenue -> revenue.1). Use the same CSV parser
+    # so quoted fields, BOMs and skipped blank lines behave consistently.
+    header = pd.read_csv(file_path, header=None, nrows=1, dtype=str, keep_default_na=False)
+    _validate_unique_columns(pd.Index(header.iloc[0]))
     return pd.read_csv(file_path)
 
 
@@ -27,6 +39,7 @@ def _month_index(label: object) -> int:
 
 
 def calculate_metrics(df: pd.DataFrame) -> pd.DataFrame:
+    _validate_unique_columns(df.columns)
     required = ("month", *METRICS)
     missing = [name for name in required if name not in df.columns]
     if missing:
