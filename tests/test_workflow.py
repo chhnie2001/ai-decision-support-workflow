@@ -152,6 +152,62 @@ class WorkflowTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Duplicate column names: 'source'"):
                 workflow.load_data(path)
 
+    def test_short_record_cannot_shift_counts_into_revenue(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "input.csv"
+            path.write_text(
+                "month,revenue,orders,customers,ad_spend,support_tickets,source_id\n"
+                "Jan-26,1000,100,90,60,15,42\n"
+                "Feb-26,110,95,70,16,42\n",
+                encoding="utf-8",
+            )
+            output = Path(directory) / "report.txt"
+            output.write_bytes(b"previous report\n")
+            with patch.object(workflow, "DATA_PATH", path), patch.object(workflow, "OUTPUT_PATH", output):
+                with self.assertRaisesRegex(SystemExit, "KPI input error: .*record 2.*7 fields.*6"):
+                    workflow.main()
+            self.assertEqual(output.read_bytes(), b"previous report\n")
+
+    def test_extra_fields_cannot_become_an_implicit_index(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "input.csv"
+            for rows in (
+                "Jan-26,Feb-26,1000,100,90,60,15\nFeb-26,Mar-26,1100,110,95,70,16\n",
+                "Jan-26,1000,100,90,60,15\nFeb-26,1100,110,95,70,16,\n",
+            ):
+                path.write_text(
+                    "month,revenue,orders,customers,ad_spend,support_tickets\n" + rows,
+                    encoding="utf-8",
+                )
+                with self.subTest(rows=rows), self.assertRaisesRegex(ValueError, "Expected 6 fields"):
+                    workflow.load_data(path)
+
+    def test_quoted_multiline_and_explicit_empty_metadata_are_valid(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "input.csv"
+            path.write_text(
+                '\ufeff\n  \nmonth,revenue,orders,customers,ad_spend,support_tickets,note\n'
+                'Jan-26,100,10,10,5,1,"two, lines\nand ""quotes"""\n'
+                '\nFeb-26,110,10,10,5,1,\n',
+                encoding="utf-8",
+            )
+            frame = workflow.load_data(path)
+            self.assertEqual(frame.loc[0, "note"], 'two, lines\nand "quotes"')
+            self.assertTrue(pd.isna(frame.loc[1, "note"]))
+            self.assertIn("Revenue: $110 (10.0% MoM)", workflow.make_report(frame))
+
+    def test_explicit_empty_metric_still_uses_metric_validation(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "input.csv"
+            path.write_text(
+                "month,revenue,orders,customers,ad_spend,support_tickets\n"
+                "Feb-26,,110,95,70,16\n",
+                encoding="utf-8",
+            )
+            frame = workflow.load_data(path)
+            with self.assertRaisesRegex(ValueError, "Nonfinite or nonnumeric revenue for Feb-26"):
+                workflow.make_report(frame)
+
     def test_header_only_csv_still_reports_no_observations(self):
         with TemporaryDirectory() as directory:
             path = Path(directory) / "input.csv"

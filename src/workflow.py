@@ -22,12 +22,23 @@ def _validate_unique_columns(columns: pd.Index) -> None:
 
 
 def load_data(file_path: str | Path) -> pd.DataFrame:
-    # Inspect the first CSV record as data: pandas normally silently renames
-    # duplicate headers (e.g. revenue -> revenue.1). Use the same CSV parser
-    # so quoted fields, BOMs and skipped blank lines behave consistently.
-    header = pd.read_csv(file_path, header=None, nrows=1, dtype=str, keep_default_na=False)
-    _validate_unique_columns(pd.Index(header.iloc[0]))
-    return pd.read_csv(file_path)
+    # Read the header as record zero so extra fields trigger a parser error
+    # instead of becoming an implicit index. With NA conversion disabled the
+    # Python parser pads short records with None but preserves explicit blanks.
+    records = pd.read_csv(
+        file_path, engine="python", encoding="utf-8-sig",
+        header=None, dtype=str, keep_default_na=False,
+    )
+    _validate_unique_columns(pd.Index(records.iloc[0]))
+    short = records.isna().any(axis=1)
+    if short.any():
+        record = short.idxmax()
+        raise ValueError(
+            f"CSV data record {record}: expected {records.shape[1]} fields, "
+            f"found {records.loc[record].count()}"
+        )
+    # Use the same CSV dialect and normal type inference for the actual KPIs.
+    return pd.read_csv(file_path, engine="python", encoding="utf-8-sig")
 
 
 def _month_index(label: object) -> int:

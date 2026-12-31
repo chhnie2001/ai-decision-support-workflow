@@ -42,10 +42,16 @@ The sample dataset contains monthly business performance indicators, including:
 - Advertising Spend  
 - Support Tickets  
 
-Dataset location:
+Dataset location: `data/business_metrics.csv`
 
-
-data/business_metrics.csv
+Every nonblank CSV record must have exactly as many fields as the header.
+A short record can shift a count into the revenue column; an extra field
+can cause a reader to treat the first column as an index. Both stop the
+workflow before a report is written. Leave the delimiter in place for
+empty optional metadata (for example, a trailing comma for a missing final
+note). An explicitly empty KPI is still invalid. Quoted commas, multiline
+fields and UTF-8 BOMs are supported. This shape check cannot detect a
+misordered record that still has the expected number of fields.
 
 
 ---
